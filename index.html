@@ -13506,6 +13506,20 @@ body.cgNoAds #adRevive, body.cgNoAds #adDouble { display: none !important; }
     } catch (e) {}
     try { S.ad.hasAdblock().then(function (b) { CG.adblock = !!b; if (b) document.body.classList.add("cgNoAds"); }).catch(function () {}); } catch (e) {}
     requestAnimationFrame(watchState);
+    /* 로딩 구간 알림: 시작 버튼이 눌릴 수 있게 되면(텍스처·모델·워밍업 완료) 로딩 끝.
+       이 신호가 없으면 포털은 첫 gameplayStart 까지를 로딩 시간으로 잽니다. */
+    try {
+      S.game.loadingStart();
+      var stopped = false, t0 = Date.now();
+      var poll = setInterval(function () {
+        var b = document.getElementById("startBtn");
+        var ready = (b && !b.disabled) || G.state !== "menu" || Date.now() - t0 > 60000;
+        if (!ready || stopped) return;
+        stopped = true; clearInterval(poll);
+        CG.loadMs = Math.round(performance.now());
+        try { S.game.loadingStop(); } catch (e) {}
+      }, 200);
+    } catch (e) {}
   }
 
   var booted = false;
