@@ -12975,6 +12975,37 @@ window.__heroHands = function (model) {
     });
   }
   window.__goHome = goHome;
+
+  /* 휴대폰 메모리 보호: 홈으로 갈 때는 저장 후 페이지를 새로 불러와 도시·모델 메모리를 비웁니다 */
+  function hardHome() {
+    try { if (window.__progression && window.__progression.save) window.__progression.save(); } catch (e) {}
+    var cover = document.createElement("div");
+    cover.id = "homeCover"; cover.textContent = "홈 화면으로 이동 중…";
+    cover.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:#07090c;color:#eef0f2;font:800 18px/1 inherit;letter-spacing:.06em";
+    document.body.appendChild(cover);
+    setTimeout(function () { location.reload(); }, 60);
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest(".homeBtn");
+    if (!b) return;
+    setTimeout(hardHome, 0);
+  });
+  /* 그래픽이 끊기면(휴대폰 메모리 부족) 자동으로 다시 불러오기 */
+  try {
+    renderer.domElement.addEventListener("webglcontextlost", function (e) { e.preventDefault(); hardHome(); });
+  } catch (e) {}
+
+  /* 결과 화면 제목에 실제 도시 이름 */
+  var baseGO = window.gameOver;
+  window.gameOver = function () {
+    var r = baseGO.apply(this, arguments);
+    try {
+      var cur = window.__city && window.__city.cur, nm = (cur && window.__city.INFO[cur]) ? window.__city.INFO[cur].name : "맨해튼";
+      var t = document.getElementById("endTitle");
+      if (t) t.innerHTML = nm + (/[가-힣]$/.test(nm) && ((nm.charCodeAt(nm.length - 1) - 0xAC00) % 28) ? "이" : "가") + ' <span class="accent">함락</span>됐습니다';
+    } catch (e) {}
+    return r;
+  };
 })();
 </script>
 
