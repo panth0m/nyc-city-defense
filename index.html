@@ -11021,14 +11021,7 @@ window.__nycDefense = {
   /* ---------- 광고 보상 (테스트 모드 → 출시 때 포털 SDK로 교체) ---------- */
   var AdBridge = {
     rewarded: function (onReward) {
-      var CG = window.CrazyGames && window.CrazyGames.SDK;
-      if (CG && CG.ad && CG.ad.requestAd) {
-        CG.ad.requestAd("rewarded", {
-          adFinished: function () { onReward(); },
-          adError: function () { showMsg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); }
-        });
-        return;
-      }
+      /* 포털 SDK 광고는 patch_crazy.py 가 이 함수를 감쌉니다 */
       var ov = document.getElementById("adOverlay"), cnt = document.getElementById("adCount"), n = 3;
       ov.classList.remove("hidden"); cnt.textContent = n;
       var iv = setInterval(function () {
@@ -13445,22 +13438,25 @@ body.cgNoAds #adRevive, body.cgNoAds #adDouble { display: none !important; }
     } catch (e) {}
   }
 
+  function reenable() {
+    ["adRevive", "adDouble"].forEach(function (id) { var b = document.getElementById(id); if (b && /^▶/.test(b.textContent.trim())) b.disabled = false; });
+  }
   /* 광고: CrazyGames 안에서는 SDK만, 밖에서는 기존 테스트 화면 */
   var AB = window.AdBridge;
   if (AB) {
     var testRewarded = AB.rewarded;
     AB.rewarded = function (onReward) {
       if (CG.on && CG.sdk) {
-        if (CG.adblock) { msg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); return; }
+        if (CG.adblock) { reenable(); msg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); return; }
         block.classList.add("on");
         CG.sdk.ad.requestAd("rewarded", {
           adStarted: function () { adMute(true); },
           adFinished: function () { adMute(false); block.classList.remove("on"); onReward(); },
-          adError: function () { adMute(false); block.classList.remove("on"); msg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); }
+          adError: function () { adMute(false); block.classList.remove("on"); reenable(); msg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); }
         });
         return;
       }
-      if (onCGHost) { msg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); return; }
+      if (onCGHost) { reenable(); msg("광고를 불러오지 못했어요. 잠시 뒤 다시 시도하세요."); return; }
       return testRewarded.apply(this, arguments);
     };
   }
