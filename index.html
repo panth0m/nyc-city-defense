@@ -13412,6 +13412,405 @@ window.__heroHands = function (model) {
 })();
 </script>
 
+<script>
+/* ---------- 특수 적 (patch_enemies.py) ---------- */
+(function () {
+  var EN = function () { return window.__i18n && window.__i18n.lang === "en"; };
+  var ROLES = {
+    charger: { base: "walker",  color: 0xff7a1a, minIdx: 1, ko: "돌진 로봇 — 가까워지면 돌진합니다. 미리 쏘거나 옆으로 피하세요.",
+               en: "Charger — rushes you up close. Shoot early or sidestep." },
+    shield:  { base: "walker",  color: 0x27e0d6, minIdx: 2, ko: "방패 로봇 — 정면 사격을 막습니다. 머리·옆구리·수류탄을 노리세요.",
+               en: "Shield bot — blocks shots from the front. Aim for the head, flank, or use a grenade." },
+    bomber:  { base: "spider",  color: 0xffd21a, minIdx: 2, ko: "자폭 거미 — 달려와 터집니다. 가까이 오기 전에 처치하세요.",
+               en: "Bomber — runs at you and explodes. Kill it before it gets close." },
+    sniper:  { base: "soldier", color: 0x3d8bff, minIdx: 3, ko: "저격 병사 — 빨간 조준선이 보이면 엄폐하거나 움직이세요.",
+               en: "Sniper — when you see the red laser, take cover or keep moving." },
+    medic:   { base: "drone",   color: 0x3dff7a, minIdx: 3, ko: "수리 드론 — 주변 로봇을 고칩니다. 먼저 격추하세요.",
+               en: "Repair drone — heals nearby robots. Shoot it down first." }
+  };
+  var SEEN_KEY = "nycd_seen_roles";
+  var seen = {};
+  try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) {}
+
+  /* 공용 재질: 표식은 불투명, 발광 */
+  var glowMat = {}, darkMat = new THREE.MeshStandardMaterial({ color: 0x1c2026, roughness: 0.45, metalness: 0.7 });
+  function glow(role) {
+    if (!glowMat[role]) glowMat[role] = new THREE.MeshStandardMaterial({
+      color: ROLES[role].color, emissive: ROLES[role].color, emissiveIntensity: 0.9, roughness: 0.4 });
+    return glowMat[role];
+  }
+  var laserMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a });
+  var ringGeo = new THREE.TorusGeometry(0.34, 0.035, 8, 28);
+  var orbGeo = new THREE.SphereGeometry(0.11, 14, 10);
+  var plateGeo = new THREE.BoxGeometry(0.95, 1.35, 0.07);
+  var edgeGeo = new THREE.BoxGeometry(1.0, 0.06, 0.09);
+  var laserGeo = new THREE.BoxGeometry(0.018, 0.018, 1);
+
+  function headY(e) {
+    if (e.type === "drone") return 0.55;
+    if (e.type === "spider") return 1.45;
+    return 2.5 * e.cfg.scale;
+  }
+  function buildFx(e) {
+    var fx = new THREE.Group(); fx.name = "roleFx";
+    var c = glow(e.role), y = headY(e);
+    var ring = new THREE.Mesh(ringGeo, c);           /* 머리 위 역할 색 고리 */
+    ring.rotation.x = Math.PI / 2; ring.position.y = y + 0.32; fx.add(ring);
+    fx.userData.ring = ring;
+    if (e.role === "shield") {
+      var plate = new THREE.Mesh(plateGeo, darkMat);
+      plate.position.set(0, 1.15 * e.cfg.scale, -0.62); fx.add(plate);
+      var top = new THREE.Mesh(edgeGeo, c); top.position.set(0, 1.84 * e.cfg.scale, -0.62); fx.add(top);
+      var bot = new THREE.Mesh(edgeGeo, c); bot.position.set(0, 0.47 * e.cfg.scale, -0.62); fx.add(bot);
+      fx.userData.plate = [plate, top, bot];
+    } else if (e.role === "bomber" || e.role === "medic" || e.role === "charger") {
+      var orb = new THREE.Mesh(orbGeo, c);
+      orb.position.set(0, e.role === "charger" ? 1.55 * e.cfg.scale : y + 0.05, e.role === "charger" ? -0.3 : 0);
+      fx.add(orb); fx.userData.orb = orb;
+    }
+    fx.traverse(function (o) { o.frustumCulled = false; o.castShadow = false; });
+    e.mesh.add(fx);
+    e.fx = fx;
+  }
+  function removeFx(e) {
+    if (e.fx && e.fx.parent) e.fx.parent.remove(e.fx);
+    e.fx = null;
+    if (e.laser) { scene.remove(e.laser); e.laser = null; }
+  }
+  /* 첫 등장 전에 재질 셰이더를 미리 만들어 두어 첫 스폰 때 프레임이 튀지 않게 합니다 */
+  function prewarm() {
+    try {
+      var g = new THREE.Group();
+      Object.keys(ROLES).forEach(function (r, i) {
+        var m = new THREE.Mesh(orbGeo, glow(r)); m.position.set(i, -50, 0); g.add(m);
+      });
+      g.add(new THREE.Mesh(plateGeo, darkMat));
+      g.add(new THREE.Mesh(laserGeo, laserMat));
+      g.position.y = -60; scene.add(g);
+      renderer.compile(scene, camera);
+      setTimeout(function () { scene.remove(g); }, 1000);
+    } catch (err) {}
+  }
+  setTimeout(prewarm, 2500);
+
+  function intro(role) {
+    if (seen[role]) return;
+    seen[role] = 1;
+    try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch (err) {}
+    showBanner(EN() ? "NEW ENEMY" : "새로운 적", EN() ? ROLES[role].en : ROLES[role].ko);
+  }
+
+  /* ---------- 역할 배정 ---------- */
+  function pickRole(e) {
+    var M = G.mission || {}, idx = M.idx || 0, tier = Math.max(0, (M.stage || 1) - 1);
+    var chance = Math.min(0.55, 0.16 + idx * 0.05 + tier * 0.12);
+    if (Math.random() > chance) return null;
+    var opts = Object.keys(ROLES).filter(function (r) {
+      return ROLES[r].base === e.type && (tier > 0 || idx >= ROLES[r].minIdx);
+    });
+    if (!opts.length) return null;
+    /* 같은 역할이 한꺼번에 몰리지 않게: 살아 있는 같은 역할 수 제한 */
+    opts = opts.filter(function (r) {
+      var n = enemies.filter(function (o) { return !o.dead && o.role === r; }).length;
+      return n < (r === "sniper" || r === "medic" ? 2 : 3);
+    });
+    return opts.length ? opts[(Math.random() * opts.length) | 0] : null;
+  }
+  function dmgMul() { var st = (G.mission && G.mission.stage) || 1; return (st <= 1 ? 0.85 : 1) * (1 + (st - 1) * 0.15); }
+
+  var baseSpawn = window.spawnEnemy;
+  window.spawnEnemy = function (forceType) {
+    var e = baseSpawn.apply(this, arguments);
+    if (!e || e.boss || e.type === "heavy" || window.__noRoles) return e;
+    var role = window.__forceRole || pickRole(e);
+    if (!role || ROLES[role].base !== e.type) return e;
+    e.role = role;
+    e.baseSpeed = e.speed;
+    e.roleT = 0; e.roleCd = 1 + Math.random();
+    if (role === "charger") { e.speed *= 1.2; e.baseSpeed = e.speed; }
+    if (role === "sniper")  { e.speed *= 0.55; e.baseSpeed = e.speed; }
+    if (role === "bomber")  { e.hp *= 0.6; e.maxHp *= 0.6; e.speed *= 1.35; e.baseSpeed = e.speed; }
+    if (role === "medic")   { e.hp *= 0.85; e.maxHp *= 0.85; }
+    if (role === "shield")  { e.shieldHp = e.maxHp * 1.5; }
+    buildFx(e);
+    intro(role);
+    return e;
+  };
+
+  var baseRelease = window.releaseEnemyMesh;
+  window.releaseEnemyMesh = function (e) { removeFx(e); return baseRelease.apply(this, arguments); };
+
+  /* ---------- 방패: 정면 몸통 사격 흡수 ---------- */
+  function frontOf(e) {
+    var yaw = e.yawCur || e.mesh.rotation.y;
+    var fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    var dx = G.pos.x - e.mesh.position.x, dz = G.pos.z - e.mesh.position.z, l = Math.hypot(dx, dz) || 1;
+    return (fx * dx + fz * dz) / l > 0.3;
+  }
+  var baseDmg = window.damageEnemy;
+  window.damageEnemy = function (e, dmg, zone, hitPoint) {
+    if (e && !e.dead && e.role === "shield" && e.shieldHp > 0 && zone !== "head" && frontOf(e)) {
+      e.shieldHp -= dmg;
+      var p = hitPoint || e.mesh.position.clone().setY(e.mesh.position.y + 1.1);
+      burst(p, 7, 0x7ffff6, 3.4, 0.3, 0.06, 6);
+      SFX.hit(p);
+      showHitmarker(false);
+      if (e.shieldHp <= 0 && e.fx && e.fx.userData.plate) {
+        e.fx.userData.plate.forEach(function (m) { e.fx.remove(m); });
+        burst(e.mesh.position.clone().setY(e.mesh.position.y + 1.1), 26, 0x27e0d6, 5, 0.6, 0.12, 6, 2);
+        showMsg(EN() ? "Shield broken!" : "방패 파괴!");
+      }
+      return;
+    }
+    return baseDmg.apply(this, arguments);
+  };
+
+  /* ---------- 자폭 ---------- */
+  function blast(e, toPlayer) {
+    if (e.blasted) return;
+    e.blasted = true;
+    var pos = e.mesh.position.clone(); pos.y += 0.6;
+    SFX.boom(pos);
+    burst(pos, 44, 0xffb030, 8, 0.7, 0.18, 5, 3);
+    burst(pos, 20, 0x4a4036, 3.5, 1.4, 0.5, -1.2, 2.5, true);
+    if (typeof explosionLight !== "undefined" && explosionLight.position) {
+      explosionLight.position.copy(pos); explosionLight.intensity = 70;
+      setTimeout(function () { explosionLight.intensity = 0; }, 150);
+    }
+    var R = 4.2;
+    enemies.slice().forEach(function (o) {
+      if (o === e || o.dead || o.boss) return;
+      var d = o.mesh.position.distanceTo(e.mesh.position);
+      if (d < R) baseDmg(o, 90 * (1 - d / R) + 20, "body", o.mesh.position.clone().setY(o.mesh.position.y + 1));
+    });
+    var pd = Math.hypot(G.pos.x - e.mesh.position.x, G.pos.z - e.mesh.position.z);
+    var pr = toPlayer ? 3.6 : 2.6;
+    if (pd < pr) hurtPlayer((toPlayer ? 26 : 14) * dmgMul() * (1 - pd / pr * 0.6));
+    if (!reducedMotion) G.shake = Math.min(1, G.shake + 0.5);
+  }
+  var baseKill = window.killEnemy;
+  window.killEnemy = function (e) {
+    var r = baseKill.apply(this, arguments);
+    if (e && e.role === "bomber") blast(e, false);
+    if (e && e.laser) { scene.remove(e.laser); e.laser = null; }
+    return r;
+  };
+
+  /* ---------- 역할별 행동 ---------- */
+  var tmp = new THREE.Vector3();
+  function moveToward(e, speed, dt) {
+    var p = e.mesh.position, dx = G.pos.x - p.x, dz = G.pos.z - p.z, l = Math.hypot(dx, dz) || 1;
+    p.x += dx / l * speed * dt; p.z += dz / l * speed * dt;
+    collideCircle(p, 0.5 * e.cfg.scale, p.y);
+    e.yawCur = Math.atan2(dx, dz) + Math.PI; e.mesh.rotation.set(0, e.yawCur, 0);
+  }
+  function laserFor(e) {
+    if (!e.laser) { e.laser = new THREE.Mesh(laserGeo, laserMat); e.laser.frustumCulled = false; scene.add(e.laser); }
+    return e.laser;
+  }
+  function roleStep(e, dt) {
+    var p = e.mesh.position, dist = Math.hypot(G.pos.x - p.x, G.pos.z - p.z);
+    var t = performance.now() / 1000;
+    if (e.fx && e.fx.userData.ring) e.fx.userData.ring.rotation.z += dt * 2.5;
+    e.roleCd -= dt;
+    if (e.role !== "shield") e.fireTimer = Math.max(e.fireTimer, 0.4);   /* 기본 사격은 끔 */
+
+    if (e.role === "charger") {
+      if (e.roleT > 0) {
+        e.roleT -= dt;
+        moveToward(e, e.baseSpeed * 3.4, dt);
+        if (dist < 1.8) {
+          hurtPlayer(15 * dmgMul()); e.roleT = 0; e.roleCd = 3.2;
+          if (!reducedMotion) G.shake = Math.min(1, G.shake + 0.4);
+        }
+        if (e.roleT <= 0) e.roleCd = Math.max(e.roleCd, 2.6);
+      } else if (dist < 16 && dist > 2.2 && e.hasLos && e.roleCd <= 0 && G.state === "playing") {
+        e.roleT = 1.15;
+        SFX.enemyShoot(p, "heavy");
+      } else if (dist < 2.4 && e.roleCd <= 0 && G.state === "playing") {
+        hurtPlayer(8 * dmgMul()); e.roleCd = 1.3;
+      }
+      if (e.fx && e.fx.userData.orb) e.fx.userData.orb.scale.setScalar(e.roleT > 0 ? 1.8 : 1);
+    }
+
+    else if (e.role === "bomber") {
+      var near = dist < 11 && G.state === "playing";
+      if (near) moveToward(e, e.baseSpeed * 1.6, dt);
+      var blink = near ? 10 : 3;
+      if (e.fx && e.fx.userData.orb) e.fx.userData.orb.visible = Math.sin(t * blink * 3.14) > -0.2;
+      if (near && e.roleCd <= 0) { SFX.pickup && SFX.pickup(); e.roleCd = Math.max(0.18, dist / 14); }
+      if (dist < 2.7 && G.state === "playing") { blast(e, true); e.hp = 0; baseKill(e, false); }
+    }
+
+    else if (e.role === "sniper") {
+      var can = e.clearShot && dist < 60 && dist > 5 && G.state === "playing" && e.roleCd <= 0;
+      if (can) {
+        e.roleT += dt;
+        var L = laserFor(e), from = tmp.copy(p); from.y += 2.0 * e.cfg.scale;
+        var to = new THREE.Vector3(G.pos.x, G.pos.y + 1.3, G.pos.z);
+        var len = from.distanceTo(to);
+        L.position.copy(from).lerp(to, 0.5); L.scale.set(1, 1, len); L.lookAt(to);
+        L.visible = Math.sin(e.roleT * (e.roleT > 1.0 ? 40 : 14)) > -0.4;  /* 쏘기 직전 빠르게 깜빡임 */
+        if (e.roleT >= 1.4) {
+          spawnEnemyShot(from.clone(), to, 62, 24 * dmgMul());
+          SFX.enemyShoot(from, "soldier");
+          e.roleT = 0; e.roleCd = 2.4 + Math.random();
+          L.visible = false;
+        }
+      } else {
+        e.roleT = 0;
+        if (e.laser) e.laser.visible = false;
+      }
+    }
+
+    else if (e.role === "medic") {
+      if (e.roleCd <= 0 && G.state === "playing") {
+        e.roleCd = 1.5;
+        enemies.forEach(function (o) {
+          if (o === e || o.dead || o.hp >= o.maxHp) return;
+          if (o.mesh.position.distanceTo(p) > 10) return;
+          o.hp = Math.min(o.maxHp, o.hp + o.maxHp * 0.1);
+          burst(o.mesh.position.clone().setY(o.mesh.position.y + 1.2), 6, 0x3dff7a, 1.6, 0.5, 0.08, -1, 1.5);
+        });
+      }
+      if (e.fx && e.fx.userData.orb) e.fx.userData.orb.scale.setScalar(1 + 0.25 * Math.sin(t * 6));
+    }
+  }
+
+  /* ---------- 길찾기 지도 갱신 ----------
+     지도(navGrid)는 처음 한 번만 만들어져서, 도시를 바꾸면(도쿄·서울) 옛 도시 지도로
+     길을 찾다가 막힌 구역에 갇히는 적이 생겼습니다. 장애물 구성이 바뀌면 다시 만듭니다. */
+  function colliderSig() {
+    var s = colliders.length, n = 0;
+    for (var i = 0; i < colliders.length; i++) {
+      var c = colliders[i];
+      for (var k in c) { var v = c[k]; if (typeof v === "number") { s += v * ((n++ % 7) + 1); } }
+    }
+    return s.toFixed(2);
+  }
+  var lastSig = null;
+  function checkNav() {
+    try {
+      var sig = colliderSig();
+      if (sig !== lastSig) {
+        lastSig = sig;
+        navGrid = null;                               /* 다음 길찾기 때 새로 만듭니다 */
+        enemies.forEach(function (e) { e.path = null; e.repathTimer = 0; });
+      }
+    } catch (err) {}
+  }
+  setInterval(checkNav, 1000);
+
+  /* ---------- 갈 수 없는 목적지 보정 ----------
+     플레이어가 빨간 계단처럼 높은 곳(미션 지점)에 서 있으면 그 칸이 지도에서 바깥과 끊긴
+     외딴 칸이 되어 길찾기가 실패했고, 적들은 그 자리에 멈춰 섰습니다.
+     실패하면 적이 갈 수 있는 구역 안에서 플레이어와 가장 가까운 칸까지 길을 찾습니다. */
+  var labGrid = null, labOf = null;
+  function labels() {
+    if (!navGrid) buildNavGrid();
+    if (labGrid === navGrid) return labOf;
+    var N = NAV_N, lab = new Int32Array(N * N).fill(-1), c = 0;
+    for (var i = 0; i < N * N; i++) {
+      if (navGrid[i] || lab[i] >= 0) continue;
+      var st = [i]; lab[i] = c;
+      while (st.length) {
+        var cur = st.pop(), cx = cur % N, cz = (cur / N) | 0;
+        for (var d = 0; d < 4; d++) {
+          var x = cx + (d === 0 ? 1 : d === 1 ? -1 : 0), z = cz + (d === 2 ? 1 : d === 3 ? -1 : 0);
+          if (x < 0 || z < 0 || x >= N || z >= N) continue;
+          var j = z * N + x;
+          if (navGrid[j] || lab[j] >= 0) continue;
+          lab[j] = c; st.push(j);
+        }
+      }
+      c++;
+    }
+    labGrid = navGrid; labOf = lab;
+    return lab;
+  }
+  var baseFind = window.findPath;
+  window.findPath = function (sx, sz, tx, tz) {
+    var p = baseFind.apply(this, arguments);
+    if (p) return p;
+    try {
+      var lab = labels(), N = NAV_N, s = nearestFreeCell(sx, sz), comp = lab[s[1] * N + s[0]];
+      if (comp < 0) return null;
+      /* 출발점이 외딴 구역(큰 거리망과 끊긴 곳)이면 예전처럼 실패로 둡니다.
+         스폰 지점 검사(pickSpawnPoint)가 그런 곳을 계속 걸러내야 하기 때문입니다. */
+      var size = {}, mainC = -1, mainN = 0;
+      for (var q = 0; q < N * N; q++) { var L = lab[q]; if (L < 0) continue; size[L] = (size[L] || 0) + 1; if (size[L] > mainN) { mainN = size[L]; mainC = L; } }
+      if (comp !== mainC) return null;
+      var best = -1, bestD = Infinity;
+      for (var i = 0; i < N * N; i++) {
+        if (lab[i] !== comp) continue;
+        var d = Math.hypot(navCellCenter(i % N) - tx, navCellCenter((i / N) | 0) - tz);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      if (best < 0) return null;
+      return baseFind(sx, sz, navCellCenter(best % N), navCellCenter((best / N) | 0));
+    } catch (err) { return null; }
+  };
+
+  /* ---------- 갇힌 적 구조 ----------
+     12초 넘게 전혀 가까워지지 못한 적은, 플레이어 시야 밖일 때만 다른 진입로로 옮깁니다. */
+  function rescue(e) {
+    var d = Math.hypot(G.pos.x - e.mesh.position.x, G.pos.z - e.mesh.position.z);
+    if (e.bestD === undefined || d < e.bestD - 1.5) { e.bestD = d; e.bestT = G.time; return; }
+    if (d < 16 || e.hasLos || G.time - e.bestT < 12) return;
+    var sp = pickSpawnPoint();
+    if (!sp) return;
+    sp.y = groundHeightForEnemy(sp);
+    e.mesh.position.copy(sp);
+    e.baseY = sp.y;
+    e.lastValidX = sp.x; e.lastValidY = sp.y; e.lastValidZ = sp.z;
+    e.lastX = sp.x; e.lastZ = sp.z;
+    e.path = null; e.repathTimer = 0; e.stuckCount = 0;
+    e.bestD = Math.hypot(G.pos.x - sp.x, G.pos.z - sp.z); e.bestT = G.time;
+    window.__rescued = (window.__rescued || 0) + 1;
+  }
+
+  var baseUpdate = window.updateEnemies;
+  window.updateEnemies = function (dt) {
+    if (G.state === "playing") {
+      for (var q = 0; q < enemies.length; q++) {
+        var en = enemies[q];
+        if (!en.dead && en.type !== "drone") { try { rescue(en); } catch (err) {} }
+      }
+    }
+    for (var i = 0; i < enemies.length; i++) {
+      var e = enemies[i];
+      if (e.role && !e.dead && e.role !== "shield") e.fireTimer = Math.max(e.fireTimer, 0.4);
+    }
+    var r = baseUpdate.apply(this, arguments);
+    for (var j = 0; j < enemies.length; j++) {
+      var o = enemies[j];
+      if (o.role && !o.dead) { try { roleStep(o, dt); } catch (err) {} }
+      else if (o.laser) { scene.remove(o.laser); o.laser = null; }
+    }
+    return r;
+  };
+
+  /* ---------- 순간 피해 상한 ----------
+     타이탄 일제 사격(부채꼴 9발)은 가까이 있으면 9발이 한 프레임에 다 맞아 체력이 가득 차
+     있어도 즉사했습니다. 0.15초 안에 받는 피해는 최대 체력의 40%까지만 들어갑니다. */
+  var winT = -1, winSum = 0;
+  var baseHurt = window.hurtPlayer;
+  window.hurtPlayer = function (dmg) {
+    var now = G.time || 0;
+    if (now - winT > 0.15 || now < winT) { winT = now; winSum = 0; }
+    var cap = (G.maxHp || 100) * 0.4;
+    var allowed = Math.max(0, cap - winSum);
+    if (dmg > allowed) dmg = allowed;
+    if (dmg <= 0) return;
+    winSum += dmg;
+    arguments[0] = dmg;
+    return baseHurt.apply(this, arguments);
+  };
+
+  window.__roles = { ROLES: ROLES, seen: seen };
+})();
+</script>
+
 <style>
 body.cgHost #orientBtn { display: none !important; }
 body.cgNoAds #adRevive, body.cgNoAds #adDouble { display: none !important; }
